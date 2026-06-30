@@ -75,7 +75,8 @@ type StarBombExplosionFx = {
 };
 
 type Asteroid = {
-  mesh: THREE.Mesh;
+  mesh: THREE.Group;
+  pieces: THREE.Mesh[];
   hp: number;
   maxHp: number;
   radius: number;
@@ -1257,14 +1258,11 @@ export class StarPamdiGame {
   }
 
   private createAsteroidField(): void {
-    const asteroidMaterials = [this.materials.asteroidBrown, this.materials.asteroidGray, this.materials.asteroidRed];
-
     for (let i = 0; i < 44; i += 1) {
-      const geometry = this.asteroidGeometries[i % this.asteroidGeometries.length];
-      const material = asteroidMaterials[Math.floor(Math.random() * asteroidMaterials.length)];
-      const mesh = new THREE.Mesh(geometry, material);
+      const mesh = new THREE.Group();
       const asteroid: Asteroid = {
         mesh,
+        pieces: [],
         hp: 1,
         maxHp: 1,
         radius: 1
@@ -1278,21 +1276,59 @@ export class StarPamdiGame {
   private resetAsteroid(asteroid: Asteroid, farSpawn: boolean): void {
     const asteroidMaterials = [this.materials.asteroidBrown, this.materials.asteroidGray, this.materials.asteroidRed];
     const scale = THREE.MathUtils.randFloat(0.28, 1.8);
-    asteroid.mesh.geometry = this.asteroidGeometries[Math.floor(Math.random() * this.asteroidGeometries.length)];
-    asteroid.mesh.material = asteroidMaterials[Math.floor(Math.random() * asteroidMaterials.length)];
+    for (const piece of asteroid.pieces) {
+      asteroid.mesh.remove(piece);
+      if (Array.isArray(piece.material)) {
+        for (const material of piece.material) {
+          material.dispose();
+        }
+      } else {
+        piece.material.dispose();
+      }
+    }
+    asteroid.pieces.length = 0;
     asteroid.mesh.position.set(
       THREE.MathUtils.randFloatSpread(34),
       THREE.MathUtils.randFloatSpread(14),
       farSpawn ? THREE.MathUtils.randFloat(-124, -96) : THREE.MathUtils.randFloat(-110, -16)
     );
-    asteroid.mesh.scale.set(
-      scale * THREE.MathUtils.randFloat(0.72, 1.28),
-      scale * THREE.MathUtils.randFloat(0.78, 1.22),
-      scale * THREE.MathUtils.randFloat(0.7, 1.34)
-    );
+    asteroid.mesh.scale.setScalar(scale);
     asteroid.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-    asteroid.radius = Math.max(asteroid.mesh.scale.x, asteroid.mesh.scale.y, asteroid.mesh.scale.z) * 0.72;
-    asteroid.maxHp = Math.max(1, Math.ceil(asteroid.radius * 2.1));
+    const pieceCount = THREE.MathUtils.randInt(4, scale > 1.15 ? 8 : 6);
+    const baseMaterial = asteroidMaterials[Math.floor(Math.random() * asteroidMaterials.length)];
+
+    for (let i = 0; i < pieceCount; i += 1) {
+      const pieceScale = THREE.MathUtils.randFloat(0.44, 0.9) * (i === 0 ? 1.12 : 1);
+      const piece = new THREE.Mesh(
+        this.asteroidGeometries[Math.floor(Math.random() * this.asteroidGeometries.length)],
+        baseMaterial.clone()
+      );
+      const clusterRadius = i === 0 ? 0 : THREE.MathUtils.randFloat(0.18, 0.54);
+      const clusterDirection = new THREE.Vector3(
+        THREE.MathUtils.randFloatSpread(1),
+        THREE.MathUtils.randFloatSpread(0.72),
+        THREE.MathUtils.randFloatSpread(1)
+      ).normalize();
+      piece.position.set(
+        clusterDirection.x * clusterRadius,
+        clusterDirection.y * clusterRadius * 0.78,
+        clusterDirection.z * clusterRadius
+      );
+      piece.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      piece.scale.set(
+        pieceScale * THREE.MathUtils.randFloat(0.74, 1.28),
+        pieceScale * THREE.MathUtils.randFloat(0.68, 1.16),
+        pieceScale * THREE.MathUtils.randFloat(0.72, 1.22)
+      );
+      asteroid.pieces.push(piece);
+      asteroid.mesh.add(piece);
+    }
+
+    asteroid.radius = asteroid.pieces.reduce((maxRadius, piece) => {
+      const pieceRadius = piece.position.length() + Math.max(piece.scale.x, piece.scale.y, piece.scale.z) * 0.72;
+      return Math.max(maxRadius, pieceRadius);
+    }, 0.7) * scale;
+    asteroid.maxHp = Math.max(1, Math.ceil((asteroid.radius + pieceCount * 0.18) * 1.65));
     asteroid.hp = asteroid.maxHp;
   }
 
@@ -2629,15 +2665,14 @@ export class StarPamdiGame {
     if (asteroid.hp <= 0) {
       this.destroyAsteroid(asteroid);
     } else {
-      const damageScale = THREE.MathUtils.lerp(0.82, 1, asteroid.hp / asteroid.maxHp);
-      asteroid.mesh.scale.multiplyScalar(damageScale);
-      asteroid.radius = Math.max(asteroid.mesh.scale.x, asteroid.mesh.scale.y, asteroid.mesh.scale.z) * 0.72;
+      asteroid.mesh.rotation.x += THREE.MathUtils.randFloatSpread(0.18);
+      asteroid.mesh.rotation.y += THREE.MathUtils.randFloatSpread(0.18);
     }
   }
 
   private destroyAsteroid(asteroid: Asteroid): void {
     const position = asteroid.mesh.position.clone();
-    const color = (asteroid.mesh.material as THREE.MeshStandardMaterial).color?.getHex() ?? 0x777982;
+    const color = (asteroid.pieces[0]?.material as THREE.MeshStandardMaterial | undefined)?.color?.getHex() ?? 0x777982;
 
     this.score += Math.round(35 * this.combo);
     this.combo = Math.min(this.combo + 0.05, 5);
@@ -2650,50 +2685,41 @@ export class StarPamdiGame {
   }
 
   private createAsteroidFragments(asteroid: Asteroid): void {
-    const material = (asteroid.mesh.material as THREE.MeshStandardMaterial).clone();
-    material.roughness = 0.9;
-    material.metalness = Math.min(material.metalness, 0.2);
     const position = asteroid.mesh.position.clone();
-    const count = THREE.MathUtils.clamp(Math.round(asteroid.radius * 12), 7, 22);
     const burst: Burst = {
       particles: [],
-      life: 1.85,
-      maxLife: 1.85
+      life: 2.65,
+      maxLife: 2.65
     };
+    asteroid.mesh.updateMatrixWorld(true);
 
-    for (let i = 0; i < count; i += 1) {
+    for (const piece of asteroid.pieces) {
+      const material = (piece.material as THREE.MeshStandardMaterial).clone();
+      material.roughness = 0.9;
+      material.metalness = Math.min(material.metalness, 0.2);
       const fragment = new THREE.Mesh(
-        this.asteroidFragmentGeometries[Math.floor(Math.random() * this.asteroidFragmentGeometries.length)],
-        material.clone()
+        piece.geometry,
+        material
       );
-      const fragmentScale = THREE.MathUtils.randFloat(0.13, 0.34) * Math.max(0.8, asteroid.radius);
-      fragment.position.copy(position).add(new THREE.Vector3(
-        THREE.MathUtils.randFloatSpread(asteroid.radius * 0.7),
-        THREE.MathUtils.randFloatSpread(asteroid.radius * 0.7),
-        THREE.MathUtils.randFloatSpread(asteroid.radius * 0.7)
-      ));
-      fragment.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-      fragment.scale.set(
-        fragmentScale * THREE.MathUtils.randFloat(0.55, 1.4),
-        fragmentScale * THREE.MathUtils.randFloat(0.18, 0.62),
-        fragmentScale * THREE.MathUtils.randFloat(0.22, 0.78)
-      );
+      piece.getWorldPosition(fragment.position);
+      piece.getWorldQuaternion(fragment.quaternion);
+      piece.getWorldScale(fragment.scale);
 
       const direction = fragment.position.clone().sub(position);
       if (direction.lengthSq() < 0.001) {
         direction.set(THREE.MathUtils.randFloatSpread(1), THREE.MathUtils.randFloatSpread(1), THREE.MathUtils.randFloatSpread(1));
       }
       direction.normalize();
-      direction.x += THREE.MathUtils.randFloatSpread(0.9);
-      direction.y += THREE.MathUtils.randFloatSpread(0.75);
-      direction.z += THREE.MathUtils.randFloat(0.45, 1.25);
+      direction.x += THREE.MathUtils.randFloatSpread(0.55);
+      direction.y += THREE.MathUtils.randFloatSpread(0.45);
+      direction.z += THREE.MathUtils.randFloat(0.22, 0.72);
       direction.normalize();
 
-      const velocity = direction.multiplyScalar(THREE.MathUtils.randFloat(18, 38));
+      const velocity = direction.multiplyScalar(THREE.MathUtils.randFloat(7.5, 17));
       const angularVelocity = new THREE.Vector3(
-        THREE.MathUtils.randFloatSpread(8),
-        THREE.MathUtils.randFloatSpread(9),
-        THREE.MathUtils.randFloatSpread(10)
+        THREE.MathUtils.randFloatSpread(3.8),
+        THREE.MathUtils.randFloatSpread(4.4),
+        THREE.MathUtils.randFloatSpread(4.8)
       );
       burst.particles.push({ mesh: fragment, velocity, angularVelocity, shrink: false });
       this.scene.add(fragment);
@@ -3174,8 +3200,8 @@ export class StarPamdiGame {
         }
         if (particle.shrink !== false) {
           particle.mesh.scale.setScalar(alpha);
-        } else if (alpha < 0.22) {
-          particle.mesh.scale.multiplyScalar(Math.max(0.86, alpha / 0.22));
+        } else if (alpha < 0.16) {
+          particle.mesh.scale.multiplyScalar(Math.max(0.9, alpha / 0.16));
         }
       }
     }
