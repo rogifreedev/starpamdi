@@ -13,6 +13,7 @@ type Projectile = {
   mesh: THREE.Group;
   velocity: THREE.Vector3;
   team: ProjectileTeam;
+  kind?: "laser" | "starbomb";
   damage: number;
   radius: number;
   life: number;
@@ -40,6 +41,8 @@ type Enemy = {
 type BurstParticle = {
   mesh: THREE.Mesh;
   velocity: THREE.Vector3;
+  angularVelocity?: THREE.Vector3;
+  shrink?: boolean;
 };
 
 type Burst = {
@@ -53,6 +56,29 @@ type HitMarker = {
   life: number;
   maxLife: number;
   startScale: number;
+};
+
+type StarBombExplosionFx = {
+  group: THREE.Group;
+  sphere: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  rings: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>[];
+  lines: Array<{
+    mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+    direction: THREE.Vector3;
+    length: number;
+    speed: number;
+    delay: number;
+  }>;
+  life: number;
+  maxLife: number;
+  radius: number;
+};
+
+type Asteroid = {
+  mesh: THREE.Mesh;
+  hp: number;
+  maxHp: number;
+  radius: number;
 };
 
 type ThrusterFx = {
@@ -139,6 +165,10 @@ const PLAYER_LIMIT_X = 7.6;
 const PLAYER_LIMIT_Y = 4.2;
 const PLAYER_Z = 4.2;
 const GAMEPAD_DEADZONE = 0.18;
+const KEYBOARD_MOVE_SPEED_X = 15.5;
+const KEYBOARD_MOVE_SPEED_Y = 11.5;
+const GAMEPAD_MOVE_SPEED_X = 22;
+const GAMEPAD_MOVE_SPEED_Y = 16;
 const BARREL_ROLL_DURATION = 0.66;
 const BARREL_ROLL_COOLDOWN = 1.15;
 const BARREL_ROLL_DEFLECT_RADIUS = 1.35;
@@ -227,6 +257,19 @@ class AudioEngine {
   private master?: GainNode;
   private readonly levelMusic = new Audio("/assets/audio/sternenlauf-eins.mp3");
   private readonly victoryMusic = new Audio("/assets/audio/victory-in-the-nebula.mp3");
+  private readonly samples: Record<string, HTMLAudioElement[]> = {
+    playerShot: [
+      new Audio("/assets/audio/sfx/player-laser-1.ogg"),
+      new Audio("/assets/audio/sfx/player-laser-2.ogg")
+    ],
+    enemyShot: [new Audio("/assets/audio/sfx/enemy-laser-1.ogg")],
+    bossShot: [new Audio("/assets/audio/sfx/boss-laser.ogg")],
+    hit: [new Audio("/assets/audio/sfx/hit-metal.ogg")],
+    explosion: [new Audio("/assets/audio/sfx/explosion-crunch.ogg")],
+    bigExplosion: [new Audio("/assets/audio/sfx/explosion-big.ogg")],
+    lowExplosion: [new Audio("/assets/audio/sfx/explosion-low.ogg")],
+    forceField: [new Audio("/assets/audio/sfx/force-field.ogg")]
+  };
   private lastHit = 0;
   private lastBossHit = 0;
   private lastEnemyShot = 0;
@@ -239,6 +282,25 @@ class AudioEngine {
     this.victoryMusic.loop = false;
     this.victoryMusic.preload = "auto";
     this.victoryMusic.volume = 0.42;
+
+    for (const sampleGroup of Object.values(this.samples)) {
+      for (const sample of sampleGroup) {
+        sample.preload = "auto";
+        sample.volume = 0.62;
+      }
+    }
+
+    for (const sample of this.samples.explosion) {
+      sample.volume = 0.82;
+    }
+
+    for (const sample of this.samples.bigExplosion) {
+      sample.volume = 0.9;
+    }
+
+    for (const sample of this.samples.lowExplosion) {
+      sample.volume = 0.8;
+    }
   }
 
   resume(): void {
@@ -301,6 +363,7 @@ class AudioEngine {
   }
 
   playerShot(): void {
+    this.playSample("playerShot", 0.58);
     this.tone(780, 1180, 0.055, "square", 0.13);
     this.tone(1560, 960, 0.045, "triangle", 0.055);
   }
@@ -313,6 +376,7 @@ class AudioEngine {
     }
 
     this.lastEnemyShot = now;
+    this.playSample("enemyShot", 0.42);
     this.tone(260, 120, 0.12, "sawtooth", 0.09);
   }
 
@@ -324,21 +388,33 @@ class AudioEngine {
     }
 
     this.lastBossShot = now;
+    this.playSample("bossShot", 0.72);
     this.tone(180, 70, 0.18, "sawtooth", 0.14);
   }
 
   special(): void {
+    this.playSample("forceField", 0.68);
     this.tone(160, 760, 0.34, "sawtooth", 0.18);
     this.tone(960, 260, 0.42, "triangle", 0.13, 0.04);
     this.noise(0.34, 0.2, 2200, 500);
   }
 
+  starBombExplosion(): void {
+    this.playSample("bigExplosion", 0.96);
+    this.playSample("lowExplosion", 0.82);
+    this.tone(96, 32, 0.62, "sawtooth", 0.28);
+    this.tone(420, 88, 0.42, "triangle", 0.16, 0.04);
+    this.noise(0.46, 0.32, 1800, 90);
+  }
+
   barrelRoll(): void {
+    this.playSample("forceField", 0.42);
     this.tone(360, 900, 0.16, "triangle", 0.13);
     this.tone(720, 280, 0.2, "sine", 0.08, 0.04);
   }
 
   deflect(): void {
+    this.playSample("hit", 0.44);
     this.tone(1180, 620, 0.075, "triangle", 0.12);
     this.tone(1560, 920, 0.055, "sine", 0.07);
   }
@@ -351,6 +427,7 @@ class AudioEngine {
     }
 
     this.lastHit = now;
+    this.playSample("hit", 0.46);
     this.tone(780, 520, 0.065, "triangle", 0.12);
     this.tone(1320, 760, 0.04, "sine", 0.07);
   }
@@ -363,21 +440,26 @@ class AudioEngine {
     }
 
     this.lastBossHit = now;
+    this.playSample("hit", 0.58);
     this.tone(360, 180, 0.085, "square", 0.12);
     this.tone(920, 440, 0.08, "triangle", 0.085);
   }
 
   explosion(): void {
+    this.playSample("explosion", 0.82);
     this.tone(140, 58, 0.28, "sawtooth", 0.17);
     this.noise(0.22, 0.19, 1200, 160);
   }
 
   playerDamage(): void {
+    this.playSample("hit", 0.7);
+    this.playSample("lowExplosion", 0.46);
     this.tone(110, 42, 0.36, "sawtooth", 0.22);
     this.noise(0.24, 0.22, 900, 120);
   }
 
   bossPhase(): void {
+    this.playSample("forceField", 0.74);
     this.tone(130, 420, 0.45, "square", 0.15);
     this.tone(75, 55, 0.5, "sawtooth", 0.11, 0.05);
   }
@@ -389,8 +471,23 @@ class AudioEngine {
   }
 
   lose(): void {
+    this.playSample("lowExplosion", 0.8);
     this.tone(180, 90, 0.42, "sawtooth", 0.14);
     window.setTimeout(() => this.tone(120, 60, 0.5, "sawtooth", 0.12), 150);
+  }
+
+  private playSample(name: keyof AudioEngine["samples"], volume = 0.6): void {
+    const variants = this.samples[name];
+
+    if (!variants?.length) {
+      return;
+    }
+
+    const source = variants[Math.floor(Math.random() * variants.length)];
+    const sample = source.cloneNode(true) as HTMLAudioElement;
+    sample.volume = volume;
+    sample.playbackRate = THREE.MathUtils.randFloat(0.94, 1.06);
+    void sample.play().catch(() => undefined);
   }
 
   private tone(
@@ -489,10 +586,11 @@ export class StarPamdiGame {
   private readonly enemies: Enemy[] = [];
   private readonly bursts: Burst[] = [];
   private readonly hitMarkers: HitMarker[] = [];
+  private readonly starBombExplosions: StarBombExplosionFx[] = [];
   private readonly thrusters: ThrusterFx[] = [];
   private readonly thrusterParticles: ThrusterParticle[] = [];
   private readonly dialogueQueue: DialogueLine[] = [];
-  private readonly asteroids: THREE.Mesh[] = [];
+  private readonly asteroids: Asteroid[] = [];
 
   private starField?: THREE.Points;
   private boss?: Boss;
@@ -523,6 +621,8 @@ export class StarPamdiGame {
   private bossDefeatDialogueQueued = false;
   private bossDefeatExplosionTimer = 0;
   private bossDefeatCameraTimer = 0;
+  private playerCrashTimer = 0;
+  private playerCrashExploded = false;
   private activeGamepadIndex: number | undefined;
   private lastControlMethod: "pointer" | "keyboard" | "gamepad" = "pointer";
   private bossTexture?: THREE.Texture;
@@ -537,6 +637,10 @@ export class StarPamdiGame {
   private readonly particleGeometry = new THREE.SphereGeometry(0.07, 8, 6);
   private readonly enemyHitShellGeometry = new THREE.SphereGeometry(1, 20, 12);
   private readonly hitMarkerGeometry = new THREE.RingGeometry(0.42, 0.74, 32);
+  private readonly starBombExplosionGeometry = new THREE.SphereGeometry(1, 32, 18);
+  private readonly starBombShockwaveGeometry = new THREE.RingGeometry(0.82, 1, 64);
+  private readonly starBombCoreGeometry = new THREE.SphereGeometry(0.42, 24, 16);
+  private readonly starBombRingGeometry = new THREE.TorusGeometry(0.54, 0.035, 8, 56);
   private readonly thrusterFlameGeometry = new THREE.ConeGeometry(0.34, 1.12, 7, 1, true);
   private readonly thrusterCoreGeometry = new THREE.ConeGeometry(0.14, 0.95, 7, 1, true);
   private readonly thrusterFlareGeometry = new THREE.RingGeometry(0.2, 0.52, 36);
@@ -546,6 +650,17 @@ export class StarPamdiGame {
   private readonly scoutGeometry = new THREE.OctahedronGeometry(0.55, 0);
   private readonly bruiserGeometry = new THREE.BoxGeometry(1.15, 0.82, 1.15);
   private readonly piercerGeometry = new THREE.ConeGeometry(0.48, 1.65, 5);
+  private readonly asteroidGeometries = [
+    new THREE.DodecahedronGeometry(1, 0),
+    new THREE.IcosahedronGeometry(1, 0),
+    new THREE.SphereGeometry(1, 7, 5)
+  ];
+  private readonly asteroidFragmentGeometries = [
+    new THREE.TetrahedronGeometry(1, 0),
+    new THREE.BoxGeometry(1, 0.46, 0.28),
+    new THREE.ConeGeometry(0.42, 1.18, 4, 1),
+    new THREE.OctahedronGeometry(0.72, 0)
+  ];
 
   private readonly materials = {
     playerRed: new THREE.MeshStandardMaterial({
@@ -694,10 +809,22 @@ export class StarPamdiGame {
       emissive: 0x663000,
       emissiveIntensity: 0.45
     }),
-    asteroid: new THREE.MeshStandardMaterial({
+    asteroidBrown: new THREE.MeshStandardMaterial({
       color: 0x5c4b43,
       roughness: 0.9,
       metalness: 0.05
+    }),
+    asteroidGray: new THREE.MeshStandardMaterial({
+      color: 0x777982,
+      roughness: 0.82,
+      metalness: 0.18
+    }),
+    asteroidRed: new THREE.MeshStandardMaterial({
+      color: 0x9d3f32,
+      roughness: 0.86,
+      metalness: 0.08,
+      emissive: 0x2d0903,
+      emissiveIntensity: 0.18
     }),
     burst: new THREE.MeshBasicMaterial({ color: 0xffd166 })
   };
@@ -1130,21 +1257,43 @@ export class StarPamdiGame {
   }
 
   private createAsteroidField(): void {
-    const geometry = new THREE.DodecahedronGeometry(1, 0);
+    const asteroidMaterials = [this.materials.asteroidBrown, this.materials.asteroidGray, this.materials.asteroidRed];
 
     for (let i = 0; i < 44; i += 1) {
-      const asteroid = new THREE.Mesh(geometry, this.materials.asteroid);
-      asteroid.position.set(
-        THREE.MathUtils.randFloatSpread(34),
-        THREE.MathUtils.randFloatSpread(14),
-        THREE.MathUtils.randFloat(-110, -16)
-      );
-      const scale = THREE.MathUtils.randFloat(0.28, 1.8);
-      asteroid.scale.setScalar(scale);
-      asteroid.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      const geometry = this.asteroidGeometries[i % this.asteroidGeometries.length];
+      const material = asteroidMaterials[Math.floor(Math.random() * asteroidMaterials.length)];
+      const mesh = new THREE.Mesh(geometry, material);
+      const asteroid: Asteroid = {
+        mesh,
+        hp: 1,
+        maxHp: 1,
+        radius: 1
+      };
+      this.resetAsteroid(asteroid, false);
       this.asteroids.push(asteroid);
-      this.scene.add(asteroid);
+      this.scene.add(mesh);
     }
+  }
+
+  private resetAsteroid(asteroid: Asteroid, farSpawn: boolean): void {
+    const asteroidMaterials = [this.materials.asteroidBrown, this.materials.asteroidGray, this.materials.asteroidRed];
+    const scale = THREE.MathUtils.randFloat(0.28, 1.8);
+    asteroid.mesh.geometry = this.asteroidGeometries[Math.floor(Math.random() * this.asteroidGeometries.length)];
+    asteroid.mesh.material = asteroidMaterials[Math.floor(Math.random() * asteroidMaterials.length)];
+    asteroid.mesh.position.set(
+      THREE.MathUtils.randFloatSpread(34),
+      THREE.MathUtils.randFloatSpread(14),
+      farSpawn ? THREE.MathUtils.randFloat(-124, -96) : THREE.MathUtils.randFloat(-110, -16)
+    );
+    asteroid.mesh.scale.set(
+      scale * THREE.MathUtils.randFloat(0.72, 1.28),
+      scale * THREE.MathUtils.randFloat(0.78, 1.22),
+      scale * THREE.MathUtils.randFloat(0.7, 1.34)
+    );
+    asteroid.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    asteroid.radius = Math.max(asteroid.mesh.scale.x, asteroid.mesh.scale.y, asteroid.mesh.scale.z) * 0.72;
+    asteroid.maxHp = Math.max(1, Math.ceil(asteroid.radius * 2.1));
+    asteroid.hp = asteroid.maxHp;
   }
 
   private bindInput(): void {
@@ -1327,9 +1476,13 @@ export class StarPamdiGame {
     this.bossDefeatDialogueQueued = false;
     this.bossDefeatExplosionTimer = 0;
     this.bossDefeatCameraTimer = 0;
+    this.playerCrashTimer = 0;
+    this.playerCrashExploded = false;
     this.boss = undefined;
     this.clearDialogue();
     this.player.position.set(0, 0, PLAYER_Z);
+    this.player.rotation.set(0, 0, 0);
+    this.player.visible = true;
     this.playerVelocity.set(0, 0);
     this.updateUi();
   }
@@ -1356,6 +1509,14 @@ export class StarPamdiGame {
       this.scene.remove(marker.mesh);
     }
     this.hitMarkers.length = 0;
+
+    for (const explosion of this.starBombExplosions) {
+      for (const line of explosion.lines) {
+        line.mesh.material.dispose();
+      }
+      this.scene.remove(explosion.group);
+    }
+    this.starBombExplosions.length = 0;
 
     for (const particle of this.thrusterParticles) {
       this.scene.remove(particle.mesh);
@@ -1528,7 +1689,8 @@ export class StarPamdiGame {
       return 0;
     }
 
-    return Math.sign(value) * ((magnitude - GAMEPAD_DEADZONE) / (1 - GAMEPAD_DEADZONE));
+    const normalized = (magnitude - GAMEPAD_DEADZONE) / (1 - GAMEPAD_DEADZONE);
+    return Math.sign(value) * Math.pow(normalized, 0.82);
   }
 
   private readGamepadButton(gamepad: Gamepad, index: number): number {
@@ -1573,6 +1735,11 @@ export class StarPamdiGame {
       return;
     }
 
+    if (this.playerCrashTimer > 0) {
+      this.updatePlayerCrash(dt);
+      return;
+    }
+
     this.levelTime += dt;
     this.updateBackground(dt);
     this.updateBarrelRoll(dt);
@@ -1597,7 +1764,7 @@ export class StarPamdiGame {
     this.updateUi();
 
     if (this.playerHp <= 0) {
-      this.finishRun("gameover");
+      this.startPlayerCrash();
     }
   }
 
@@ -1618,16 +1785,12 @@ export class StarPamdiGame {
     }
 
     for (const asteroid of this.asteroids) {
-      asteroid.position.z += 11 * dt;
-      asteroid.rotation.x += dt * 0.22;
-      asteroid.rotation.y += dt * 0.17;
+      asteroid.mesh.position.z += 11 * dt;
+      asteroid.mesh.rotation.x += dt * 0.22;
+      asteroid.mesh.rotation.y += dt * 0.17;
 
-      if (asteroid.position.z > 16) {
-        asteroid.position.set(
-          THREE.MathUtils.randFloatSpread(34),
-          THREE.MathUtils.randFloatSpread(14),
-          THREE.MathUtils.randFloat(-116, -92)
-        );
+      if (asteroid.mesh.position.z > 16) {
+        this.resetAsteroid(asteroid, true);
       }
     }
   }
@@ -1703,16 +1866,20 @@ export class StarPamdiGame {
     const gamepadY = this.gamepad.connected ? this.gamepad.moveY : 0;
     const manualX = keyboardX !== 0 ? keyboardX : gamepadX;
     const manualY = keyboardY !== 0 ? keyboardY : gamepadY;
+    const hasManualX = Math.abs(manualX) > 0.001;
+    const hasManualY = Math.abs(manualY) > 0.001;
+    const usingKeyboardX = keyboardX !== 0;
+    const usingKeyboardY = keyboardY !== 0;
 
     const targetX =
-      Math.abs(manualX) > 0
-        ? this.player.position.x + manualX * 15.5 * dt
+      hasManualX
+        ? this.player.position.x + manualX * (usingKeyboardX ? KEYBOARD_MOVE_SPEED_X : GAMEPAD_MOVE_SPEED_X) * dt
         : this.lastControlMethod === "gamepad"
           ? this.player.position.x
           : this.pointer.x * PLAYER_LIMIT_X;
     const targetY =
-      Math.abs(manualY) > 0
-        ? this.player.position.y + manualY * 11.5 * dt
+      hasManualY
+        ? this.player.position.y + manualY * (usingKeyboardY ? KEYBOARD_MOVE_SPEED_Y : GAMEPAD_MOVE_SPEED_Y) * dt
         : this.lastControlMethod === "gamepad"
           ? this.player.position.y
           : this.pointer.y * PLAYER_LIMIT_Y;
@@ -1722,8 +1889,8 @@ export class StarPamdiGame {
     const previousX = this.player.position.x;
     const previousY = this.player.position.y;
 
-    this.player.position.x = THREE.MathUtils.damp(this.player.position.x, clampedX, 10, dt);
-    this.player.position.y = THREE.MathUtils.damp(this.player.position.y, clampedY, 10, dt);
+    this.player.position.x = hasManualX ? clampedX : THREE.MathUtils.damp(this.player.position.x, clampedX, 10, dt);
+    this.player.position.y = hasManualY ? clampedY : THREE.MathUtils.damp(this.player.position.y, clampedY, 10, dt);
     this.player.position.z = PLAYER_Z;
 
     this.playerVelocity.set(
@@ -2103,29 +2270,93 @@ export class StarPamdiGame {
     return group;
   }
 
+  private createStarBombProjectile(position: THREE.Vector3, velocity: THREE.Vector3): THREE.Group {
+    const group = new THREE.Group();
+    group.position.copy(position);
+    group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), velocity.clone().normalize());
+    group.userData.starBombEffect = {
+      seed: Math.random() * Math.PI * 2
+    };
+
+    const core = new THREE.Mesh(
+      this.starBombCoreGeometry,
+      new THREE.MeshBasicMaterial({
+        color: 0xf7ffff,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      })
+    );
+    core.userData.starBombRole = "core";
+    group.add(core);
+
+    const shell = new THREE.Mesh(
+      this.starBombCoreGeometry,
+      new THREE.MeshBasicMaterial({
+        color: 0x70f3f0,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      })
+    );
+    shell.scale.setScalar(1.75);
+    shell.userData.starBombRole = "shell";
+    group.add(shell);
+
+    for (const rotation of [
+      new THREE.Euler(Math.PI / 2, 0, 0),
+      new THREE.Euler(0, Math.PI / 2, 0),
+      new THREE.Euler(0, 0, Math.PI / 2)
+    ]) {
+      const ring = new THREE.Mesh(
+        this.starBombRingGeometry,
+        new THREE.MeshBasicMaterial({
+          color: 0xfff1a8,
+          transparent: true,
+          opacity: 0.82,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending
+        })
+      );
+      ring.rotation.copy(rotation);
+      ring.userData.starBombRole = "ring";
+      group.add(ring);
+    }
+
+    const flare = new THREE.Sprite(this.materials.playerLaserGlare.clone());
+    flare.scale.set(1.8, 1.8, 1);
+    flare.userData.starBombRole = "flare";
+    group.add(flare);
+
+    group.scale.setScalar(1.06);
+    return group;
+  }
+
   private useSpecial(): void {
     this.specialCharges -= 1;
-    this.shake = Math.max(this.shake, 0.42);
     this.audio.special();
-    this.rumble(190, 0.36, 0.28);
+    this.rumble(130, 0.28, 0.18);
 
-    for (const projectile of this.projectiles) {
-      if (projectile.team === "enemy") {
-        projectile.active = false;
-      }
-    }
+    const position = this.player.position.clone();
+    position.z -= 1.18;
+    const velocity = new THREE.Vector3(0, 0, -27);
+    const mesh = this.createStarBombProjectile(position, velocity);
 
-    for (const enemy of this.enemies) {
-      enemy.hp -= 6;
-      enemy.hitFlash = 1;
-      this.createHitMarker(enemy.group.position, 0xfff1df, 1.05);
-    }
-
-    if (this.boss?.active) {
-      this.damageBoss(42, this.boss.group.position);
-    }
-
-    this.createBurst(this.player.position, 0x70f3f0, 36, 16);
+    this.projectiles.push({
+      mesh,
+      velocity,
+      team: "player",
+      kind: "starbomb",
+      damage: 22,
+      radius: 0.72,
+      life: 4.2,
+      age: 0,
+      active: true
+    });
+    this.scene.add(mesh);
   }
 
   private updateWaves(): void {
@@ -2387,6 +2618,88 @@ export class StarPamdiGame {
     this.audio.explosion();
     this.createHitMarker(enemy.group.position, enemy.kind === "piercer" ? 0xffd166 : 0x70f3f0, 1.25);
     this.createBurst(enemy.group.position, enemy.kind === "piercer" ? 0xffd166 : 0x70f3f0, 22, 10);
+  }
+
+  private damageAsteroid(asteroid: Asteroid, amount: number, impactPosition: THREE.Vector3): void {
+    asteroid.hp -= amount;
+    this.audio.hitEnemy();
+    this.createHitMarker(impactPosition, 0xfff1df, 0.58);
+    this.createBurst(impactPosition, 0xfff1df, 7, 4.5);
+
+    if (asteroid.hp <= 0) {
+      this.destroyAsteroid(asteroid);
+    } else {
+      const damageScale = THREE.MathUtils.lerp(0.82, 1, asteroid.hp / asteroid.maxHp);
+      asteroid.mesh.scale.multiplyScalar(damageScale);
+      asteroid.radius = Math.max(asteroid.mesh.scale.x, asteroid.mesh.scale.y, asteroid.mesh.scale.z) * 0.72;
+    }
+  }
+
+  private destroyAsteroid(asteroid: Asteroid): void {
+    const position = asteroid.mesh.position.clone();
+    const color = (asteroid.mesh.material as THREE.MeshStandardMaterial).color?.getHex() ?? 0x777982;
+
+    this.score += Math.round(35 * this.combo);
+    this.combo = Math.min(this.combo + 0.05, 5);
+    this.comboTimer = 1.35;
+    this.shake = Math.max(this.shake, 0.22);
+    this.audio.explosion();
+    this.createHitMarker(position, color, Math.max(0.9, asteroid.radius * 1.45), 0.28);
+    this.createAsteroidFragments(asteroid);
+    this.resetAsteroid(asteroid, true);
+  }
+
+  private createAsteroidFragments(asteroid: Asteroid): void {
+    const material = (asteroid.mesh.material as THREE.MeshStandardMaterial).clone();
+    material.roughness = 0.9;
+    material.metalness = Math.min(material.metalness, 0.2);
+    const position = asteroid.mesh.position.clone();
+    const count = THREE.MathUtils.clamp(Math.round(asteroid.radius * 12), 7, 22);
+    const burst: Burst = {
+      particles: [],
+      life: 1.85,
+      maxLife: 1.85
+    };
+
+    for (let i = 0; i < count; i += 1) {
+      const fragment = new THREE.Mesh(
+        this.asteroidFragmentGeometries[Math.floor(Math.random() * this.asteroidFragmentGeometries.length)],
+        material.clone()
+      );
+      const fragmentScale = THREE.MathUtils.randFloat(0.13, 0.34) * Math.max(0.8, asteroid.radius);
+      fragment.position.copy(position).add(new THREE.Vector3(
+        THREE.MathUtils.randFloatSpread(asteroid.radius * 0.7),
+        THREE.MathUtils.randFloatSpread(asteroid.radius * 0.7),
+        THREE.MathUtils.randFloatSpread(asteroid.radius * 0.7)
+      ));
+      fragment.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      fragment.scale.set(
+        fragmentScale * THREE.MathUtils.randFloat(0.55, 1.4),
+        fragmentScale * THREE.MathUtils.randFloat(0.18, 0.62),
+        fragmentScale * THREE.MathUtils.randFloat(0.22, 0.78)
+      );
+
+      const direction = fragment.position.clone().sub(position);
+      if (direction.lengthSq() < 0.001) {
+        direction.set(THREE.MathUtils.randFloatSpread(1), THREE.MathUtils.randFloatSpread(1), THREE.MathUtils.randFloatSpread(1));
+      }
+      direction.normalize();
+      direction.x += THREE.MathUtils.randFloatSpread(0.9);
+      direction.y += THREE.MathUtils.randFloatSpread(0.75);
+      direction.z += THREE.MathUtils.randFloat(0.45, 1.25);
+      direction.normalize();
+
+      const velocity = direction.multiplyScalar(THREE.MathUtils.randFloat(18, 38));
+      const angularVelocity = new THREE.Vector3(
+        THREE.MathUtils.randFloatSpread(8),
+        THREE.MathUtils.randFloatSpread(9),
+        THREE.MathUtils.randFloatSpread(10)
+      );
+      burst.particles.push({ mesh: fragment, velocity, angularVelocity, shrink: false });
+      this.scene.add(fragment);
+    }
+
+    this.bursts.push(burst);
   }
 
   private spawnBoss(): void {
@@ -2677,6 +2990,73 @@ export class StarPamdiGame {
     }
   }
 
+  private startPlayerCrash(): void {
+    if (this.playerCrashTimer > 0 || this.mode !== "playing") {
+      return;
+    }
+
+    this.playerCrashTimer = 2.75;
+    this.playerCrashExploded = false;
+    this.playerHp = 0;
+    this.playerInvulnerable = 9;
+    this.clearDialogue();
+    this.clearHostilesForVictory();
+    this.ui.bossHud?.classList.add("hidden");
+    this.shake = Math.max(this.shake, 0.75);
+    this.audio.playerDamage();
+    this.rumble(360, 0.58, 0.92);
+  }
+
+  private updatePlayerCrash(dt: number): void {
+    this.levelTime += dt;
+    this.playerCrashTimer = Math.max(0, this.playerCrashTimer - dt);
+    const elapsed = 2.75 - this.playerCrashTimer;
+
+    this.updateBackground(dt);
+
+    if (!this.playerCrashExploded) {
+      this.player.position.x += Math.sin(elapsed * 7.5) * dt * 1.2;
+      this.player.position.y -= dt * (1.8 + elapsed * 1.5);
+      this.player.position.z = PLAYER_Z - elapsed * 1.2;
+      this.player.rotation.x += dt * (1.7 + elapsed * 0.9);
+      this.player.rotation.y += dt * 1.15;
+      this.player.rotation.z += dt * (4.4 + elapsed * 1.2);
+      this.playerVelocity.set(Math.sin(elapsed * 7.5) * 7, -10 - elapsed * 5);
+      this.updateThrusters(dt);
+
+      if (elapsed > 1.28) {
+        this.explodePlayerShip();
+      }
+    }
+
+    this.updateBursts(dt);
+    this.updateHitMarkers(dt);
+    this.updateCamera(dt);
+    this.updateUi();
+
+    if (this.playerCrashTimer <= 0) {
+      this.finishRun("gameover");
+    }
+  }
+
+  private explodePlayerShip(): void {
+    if (this.playerCrashExploded) {
+      return;
+    }
+
+    const position = this.player.position.clone();
+    this.playerCrashExploded = true;
+    this.player.visible = false;
+    this.audio.explosion();
+    this.rumble(620, 0.9, 1);
+    this.shake = Math.max(this.shake, 1.25);
+    this.createStarBombExplosionFx(position, 4.8);
+    this.createHitMarker(position, 0xfff1df, 3.4, 0.48);
+    this.createBurst(position, 0xff6b35, 92, 24);
+    this.createBurst(position.clone().add(new THREE.Vector3(0.25, -0.2, 0.2)), 0xfff1df, 54, 18);
+    this.createBurst(position.clone().add(new THREE.Vector3(-0.3, 0.18, -0.2)), 0xff2e63, 46, 16);
+  }
+
   private animateLaserProjectile(mesh: THREE.Group, age: number): void {
     const effect = mesh.userData.laserEffect as { seed: number; isBossLaser: boolean } | undefined;
 
@@ -2733,12 +3113,37 @@ export class StarPamdiGame {
     }
   }
 
+  private animateStarBombProjectile(mesh: THREE.Group, age: number): void {
+    const pulse = Math.sin(age * 12) * 0.5 + 0.5;
+    mesh.rotation.z += 0.085;
+
+    for (const child of mesh.children) {
+      const role = child.userData.starBombRole as string | undefined;
+
+      if (role === "core") {
+        child.scale.setScalar(0.92 + pulse * 0.22);
+      } else if (role === "shell") {
+        child.scale.setScalar(1.5 + pulse * 0.42);
+      } else if (role === "ring") {
+        child.rotation.x += 0.025;
+        child.rotation.y += 0.038;
+        child.rotation.z += 0.052;
+      } else if (role === "flare") {
+        child.scale.set(1.42 + pulse * 0.56, 1.42 + pulse * 0.56, 1);
+      }
+    }
+  }
+
   private updateProjectiles(dt: number): void {
     for (const projectile of this.projectiles) {
       projectile.life -= dt;
       projectile.age += dt;
       projectile.mesh.position.addScaledVector(projectile.velocity, dt);
-      this.animateLaserProjectile(projectile.mesh, projectile.age);
+      if (projectile.kind === "starbomb") {
+        this.animateStarBombProjectile(projectile.mesh, projectile.age);
+      } else {
+        this.animateLaserProjectile(projectile.mesh, projectile.age);
+      }
 
       if (projectile.life <= 0 || Math.abs(projectile.mesh.position.z) > 120) {
         projectile.active = false;
@@ -2762,7 +3167,16 @@ export class StarPamdiGame {
 
       for (const particle of burst.particles) {
         particle.mesh.position.addScaledVector(particle.velocity, dt);
-        particle.mesh.scale.setScalar(alpha);
+        if (particle.angularVelocity) {
+          particle.mesh.rotation.x += particle.angularVelocity.x * dt;
+          particle.mesh.rotation.y += particle.angularVelocity.y * dt;
+          particle.mesh.rotation.z += particle.angularVelocity.z * dt;
+        }
+        if (particle.shrink !== false) {
+          particle.mesh.scale.setScalar(alpha);
+        } else if (alpha < 0.22) {
+          particle.mesh.scale.multiplyScalar(Math.max(0.86, alpha / 0.22));
+        }
       }
     }
 
@@ -2776,6 +3190,56 @@ export class StarPamdiGame {
     }
   }
 
+  private detonateStarBomb(position: THREE.Vector3): void {
+    const blastRadius = 5.4;
+    this.audio.starBombExplosion();
+    this.rumble(520, 0.72, 0.9);
+    this.shake = Math.max(this.shake, 1.05);
+    this.createStarBombExplosionFx(position, blastRadius * 1.65);
+
+    for (const projectile of this.projectiles) {
+      if (projectile.team === "enemy" && projectile.mesh.position.distanceTo(position) <= blastRadius + 1.5) {
+        projectile.active = false;
+      }
+    }
+
+    for (const enemy of this.enemies) {
+      const distance = enemy.group.position.distanceTo(position);
+
+      if (distance <= blastRadius + enemy.radius) {
+        const falloff = THREE.MathUtils.clamp(1 - distance / (blastRadius + enemy.radius), 0.32, 1);
+        enemy.hp -= Math.round(18 * falloff);
+        enemy.hitFlash = 1;
+        this.createHitMarker(enemy.group.position, 0xfff1df, 1.15);
+      }
+    }
+
+    for (const asteroid of this.asteroids) {
+      const distance = asteroid.mesh.position.distanceTo(position);
+
+      if (distance <= blastRadius + asteroid.radius) {
+        this.damageAsteroid(asteroid, asteroid.maxHp + 3, asteroid.mesh.position.clone());
+      }
+    }
+
+    const boss = this.boss;
+    if (boss?.active && !boss.defeated) {
+      const distance = boss.group.position.distanceTo(position);
+
+      if (distance <= blastRadius + boss.radius) {
+        const falloff = THREE.MathUtils.clamp(1 - distance / (blastRadius + boss.radius), 0.42, 1);
+        this.damageBoss(Math.round(95 * falloff), position);
+      }
+    }
+
+    this.createHitMarker(position, 0xfff1df, 5.6, 0.62);
+    this.createHitMarker(position, 0xff6b35, 4.35, 0.54);
+    this.createHitMarker(position, 0x70f3f0, 3.15, 0.48);
+    this.createBurst(position, 0xfff1df, 74, 24);
+    this.createBurst(position, 0xff6b35, 92, 30);
+    this.createBurst(position, 0x70f3f0, 48, 18);
+  }
+
   private handleCollisions(): void {
     for (const projectile of this.projectiles) {
       if (!projectile.active) {
@@ -2785,13 +3249,27 @@ export class StarPamdiGame {
       if (projectile.team === "player") {
         for (const enemy of this.enemies) {
           if (projectile.mesh.position.distanceTo(enemy.group.position) <= projectile.radius + enemy.radius) {
-            enemy.hp -= projectile.damage;
-            enemy.hitFlash = 1;
             projectile.active = false;
-            this.audio.hitEnemy();
-            this.createHitMarker(projectile.mesh.position, 0xfff1df, 0.72);
-            this.createBurst(projectile.mesh.position, 0xfff1df, 10, 6);
+            if (projectile.kind === "starbomb") {
+              this.detonateStarBomb(projectile.mesh.position.clone());
+            } else {
+              enemy.hp -= projectile.damage;
+              enemy.hitFlash = 1;
+              this.audio.hitEnemy();
+              this.createHitMarker(projectile.mesh.position, 0xfff1df, 0.72);
+              this.createBurst(projectile.mesh.position, 0xfff1df, 10, 6);
+            }
             break;
+        }
+      }
+
+        if (projectile.active && projectile.kind !== "starbomb") {
+          for (const asteroid of this.asteroids) {
+            if (projectile.mesh.position.distanceTo(asteroid.mesh.position) <= projectile.radius + asteroid.radius) {
+              projectile.active = false;
+              this.damageAsteroid(asteroid, projectile.damage, projectile.mesh.position.clone());
+              break;
+            }
           }
         }
 
@@ -2805,8 +3283,12 @@ export class StarPamdiGame {
 
           if (hit) {
             projectile.active = false;
-            this.damageBoss(projectile.damage, projectile.mesh.position);
-            this.createBurst(projectile.mesh.position, 0xffd166, 8, 5);
+            if (projectile.kind === "starbomb") {
+              this.detonateStarBomb(projectile.mesh.position.clone());
+            } else {
+              this.damageBoss(projectile.damage, projectile.mesh.position);
+              this.createBurst(projectile.mesh.position, 0xffd166, 8, 5);
+            }
           }
         }
       } else {
@@ -2829,6 +3311,13 @@ export class StarPamdiGame {
       if (enemy.group.position.distanceTo(this.player.position) <= enemy.radius + 0.78) {
         this.damagePlayer(enemy.kind === "piercer" ? 2 : 1);
         enemy.hp = 0;
+      }
+    }
+
+    for (const asteroid of this.asteroids) {
+      if (asteroid.mesh.position.distanceTo(this.player.position) <= asteroid.radius + 0.76) {
+        this.damagePlayer(1);
+        this.destroyAsteroid(asteroid);
       }
     }
   }
@@ -2944,7 +3433,7 @@ export class StarPamdiGame {
     this.bursts.push(burst);
   }
 
-  private createHitMarker(position: THREE.Vector3, color: number, startScale: number): void {
+  private createHitMarker(position: THREE.Vector3, color: number, startScale: number, life = 0.22): void {
     const material = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
@@ -2961,13 +3450,144 @@ export class StarPamdiGame {
 
     this.hitMarkers.push({
       mesh,
-      life: 0.22,
-      maxLife: 0.22,
+      life,
+      maxLife: life,
       startScale
     });
   }
 
+  private createStarBombExplosionFx(position: THREE.Vector3, radius: number): void {
+    const group = new THREE.Group();
+    group.position.copy(position);
+
+    const sphere = new THREE.Mesh(
+      this.starBombExplosionGeometry,
+      new THREE.MeshBasicMaterial({
+        color: 0xfff1df,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending
+      })
+    );
+    sphere.scale.setScalar(0.2);
+    group.add(sphere);
+
+    const rings: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>[] = [];
+    const ringColors = [0xfff1df, 0xff6b35, 0x70f3f0];
+
+    for (let i = 0; i < 3; i += 1) {
+      const ring = new THREE.Mesh(
+        this.starBombShockwaveGeometry,
+        new THREE.MeshBasicMaterial({
+          color: ringColors[i],
+          transparent: true,
+          opacity: 0.86 - i * 0.14,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending
+        })
+      );
+      ring.rotation.set(
+        i === 0 ? Math.PI / 2 : THREE.MathUtils.randFloat(-0.55, 0.55),
+        i === 1 ? Math.PI / 2 : THREE.MathUtils.randFloat(-0.55, 0.55),
+        Math.random() * Math.PI
+      );
+      ring.scale.setScalar(0.15);
+      rings.push(ring);
+      group.add(ring);
+    }
+
+    const lines: StarBombExplosionFx["lines"] = [];
+    const lineColors = [0xfff1df, 0xff6b35, 0x70f3f0, 0xfff1a8, 0xff2e63];
+
+    for (let i = 0; i < 46; i += 1) {
+      const material = new THREE.MeshBasicMaterial({
+        color: lineColors[i % lineColors.length],
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+      const line = new THREE.Mesh(this.laserBeamGeometry, material);
+      const direction = new THREE.Vector3(
+        THREE.MathUtils.randFloatSpread(1),
+        THREE.MathUtils.randFloatSpread(0.85),
+        THREE.MathUtils.randFloatSpread(1)
+      ).normalize();
+      line.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+
+      lines.push({
+        mesh: line,
+        direction,
+        length: THREE.MathUtils.randFloat(radius * 0.18, radius * 0.42),
+        speed: THREE.MathUtils.randFloat(radius * 0.88, radius * 1.45),
+        delay: THREE.MathUtils.randFloat(0, 0.16)
+      });
+      group.add(line);
+    }
+
+    this.scene.add(group);
+    this.starBombExplosions.push({
+      group,
+      sphere,
+      rings,
+      lines,
+      life: 0.92,
+      maxLife: 0.92,
+      radius
+    });
+  }
+
+  private updateStarBombExplosions(dt: number): void {
+    for (const explosion of this.starBombExplosions) {
+      explosion.life -= dt;
+      const progress = THREE.MathUtils.clamp(1 - explosion.life / explosion.maxLife, 0, 1);
+      const eased = THREE.MathUtils.smoothstep(progress, 0, 1);
+      const fade = Math.max(1 - progress, 0);
+      const sphereScale = THREE.MathUtils.lerp(0.25, explosion.radius, eased);
+
+      explosion.sphere.scale.setScalar(sphereScale);
+      explosion.sphere.material.opacity = fade * 0.42;
+
+      for (let i = 0; i < explosion.rings.length; i += 1) {
+        const ring = explosion.rings[i];
+        const ringScale = THREE.MathUtils.lerp(0.18, explosion.radius * (1.05 + i * 0.16), eased);
+        ring.scale.setScalar(ringScale);
+        ring.rotation.z += dt * (1.8 + i * 0.65);
+        ring.lookAt(this.camera.position);
+        ring.material.opacity = fade * (0.78 - i * 0.12);
+      }
+
+      for (const line of explosion.lines) {
+        const localProgress = THREE.MathUtils.clamp((progress - line.delay) / Math.max(1 - line.delay, 0.001), 0, 1);
+        const localEased = THREE.MathUtils.smoothstep(localProgress, 0, 1);
+        const headDistance = line.speed * localEased;
+        const tailDistance = Math.max(0, headDistance - line.length * (0.45 + localProgress * 0.9));
+        const segmentLength = Math.max(headDistance - tailDistance + line.length * 0.18, 0.001);
+        const midpoint = line.direction.clone().multiplyScalar(tailDistance + segmentLength * 0.5);
+        line.mesh.position.copy(midpoint);
+        line.mesh.scale.set(0.08 + Math.sin(localProgress * Math.PI) * 0.14, segmentLength, 1);
+        line.mesh.material.opacity = Math.sin(localProgress * Math.PI) * 0.95 * fade;
+      }
+    }
+
+    for (let i = this.starBombExplosions.length - 1; i >= 0; i -= 1) {
+      if (this.starBombExplosions[i].life <= 0) {
+        for (const line of this.starBombExplosions[i].lines) {
+          line.mesh.material.dispose();
+        }
+        this.scene.remove(this.starBombExplosions[i].group);
+        this.starBombExplosions.splice(i, 1);
+      }
+    }
+  }
+
   private updateHitMarkers(dt: number): void {
+    this.updateStarBombExplosions(dt);
+
     for (const marker of this.hitMarkers) {
       marker.life -= dt;
       const progress = 1 - Math.max(marker.life / marker.maxLife, 0);
