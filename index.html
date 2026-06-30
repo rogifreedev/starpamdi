@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Star Pamdi</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+      <div id="hit-flash" class="hit-flash" aria-hidden="true"></div>
+
+      <div id="dialogue-box" class="dialogue hidden" aria-live="polite">
+        <div class="dialogue__portrait-frame">
+          <img id="dialogue-portrait" src="/assets/ui/pamdi-portrait.png" alt="Pamdi" />
+        </div>
+        <div class="dialogue__panel">
+          <span id="dialogue-speaker" class="dialogue__speaker">Pamdi</span>
+          <p id="dialogue-text" class="dialogue__text"></p>
+          <span class="dialogue__hint">Space / A: weiter</span>
+        </div>
+      </div>
+
+      <div id="hud" class="hud hidden" aria-live="polite">
+        <div class="hud__cluster">
+          <div class="meter">
+            <span>Shield</span>
+            <div class="meter__track"><div id="hp-fill" class="meter__fill"></div></div>
+          </div>
+          <div class="meter meter--roll">
+            <span>Barrel Roll</span>
+            <div class="meter__track"><div id="roll-fill" class="meter__fill meter__fill--roll"></div></div>
+          </div>
+          <div class="statline">
+            <span id="special-count">3</span>
+            <small>Star Bombs</small>
+          </div>
+        </div>
+
+        <div class="hud__cluster hud__cluster--right">
+          <strong id="score">0</strong>
+          <span id="combo">x1.0</span>
+        </div>
+
+        <div id="boss-hud" class="boss-hud hidden">
+          <span id="boss-name">Nilly Head</span>
+          <div class="boss-hud__track"><div id="boss-fill"></div></div>
+        </div>
+      </div>
+
+      <section id="start-screen" class="screen">
+        <div class="brand">
+          <span class="brand__kicker">Nebula Run</span>
+          <h1 class="sr-only">Star Pamdi</h1>
+          <img class="title-logo" src="/assets/ui/star-pamdi-logo.png" alt="Star Pamdi" />
+        </div>
+        <button id="start-button" class="primary-button" type="button">Start Mission</button>
+      </section>
+
+      <section id="pause-screen" class="screen hidden">
+        <div class="brand">
+          <span class="brand__kicker">Paused</span>
+          <h2>Star Pamdi</h2>
+        </div>
+        <button id="resume-button" class="primary-button" type="button">Resume</button>
+      </section>
+
+      <section id="result-screen" class="screen hidden">
+        <div class="brand">
+          <span id="result-kicker" class="brand__kicker">Mission Complete</span>
+          <h2 id="result-title">Boss Defeated</h2>
+        </div>
+        <div class="results">
+          <span>Score</span>
+          <strong id="final-score">0</strong>
+          <span>Rank</span>
+          <strong id="final-rank">C</strong>
+        </div>
+        <button id="restart-button" class="primary-button" type="button">Restart</button>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
